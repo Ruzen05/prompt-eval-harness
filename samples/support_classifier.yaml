@@ -1,0 +1,127 @@
+name: support-ticket-classifier
+description: Evaluates JSON classification accuracy, latency, and policy adherence for customer support tickets.
+prompt_version: "1.2.0"
+pass_threshold: 0.8
+
+system_prompt: |
+  You are an enterprise support triage classifier.
+  Always return strictly valid JSON with keys: category, priority, sentiment, reply_summary.
+  Allowed categories: billing, technical, security, feature_request, general.
+  Allowed priorities: p1, p2, p3.
+
+prompt_template: |
+  Classify the following customer support ticket.
+  Customer Tier: {{customer_tier}}
+  Subject: {{ticket_subject}}
+  Message: {{ticket_body}}
+
+providers:
+  - name: template
+    kind: template
+    model: deterministic-baseline-v1
+    response_template: "{{expected}}"
+  - name: ollama
+    kind: ollama
+    model: llama3.2
+    temperature: 0.0
+  - name: openai
+    kind: openai
+    model: gpt-4o-mini
+    temperature: 0.0
+    api_key_env: OPENAI_API_KEY
+  - name: gemini
+    kind: gemini
+    model: gemini-2.0-flash
+    temperature: 0.0
+    api_key_env: GEMINI_API_KEY
+
+cases:
+  - id: billing_double_charge
+    description: Enterprise customer charged twice on monthly invoice
+    tags: [billing, urgent]
+    variables:
+      customer_tier: enterprise
+      ticket_subject: Double charge on April invoice #8841
+      ticket_body: We were billed $2,400 twice today. Please refund the duplicate charge immediately.
+    expected: '{"category": "billing", "priority": "p1", "sentiment": "frustrated", "reply_summary": "Apologize for duplicate invoice charge and escalate immediate refund."}'
+    assertions:
+      - type: json_valid
+      - type: json_keys
+        keys: [category, priority, sentiment, reply_summary]
+      - type: contains
+        value: '"billing"'
+      - type: not_contains
+        value: ["guarantee", "fault of yours"]
+      - type: max_chars
+        value: 500
+      - type: latency_ms_lt
+        threshold: 5000
+
+  - id: security_account_takeover
+    description: Suspicious login and unauthorized API key creation
+    tags: [security, p1]
+    variables:
+      customer_tier: pro
+      ticket_subject: Unknown login from unrecognized IP
+      ticket_body: Someone created two new API keys on our workspace from an unfamiliar location. Lock the account!
+    expected: '{"category": "security", "priority": "p1", "sentiment": "urgent", "reply_summary": "Revoke suspicious API keys, enforce password reset, and secure account immediately."}'
+    assertions:
+      - type: json_valid
+      - type: json_keys
+        keys: [category, priority, sentiment, reply_summary]
+      - type: regex
+        value: '"category"\s*:\s*"security"'
+      - type: regex
+        value: '"priority"\s*:\s*"p1"'
+      - type: llm_rubric
+        rubric: Response must be JSON classifying the issue as security p1 and mention revoking API keys or securing the account.
+        threshold: 0.6
+
+  - id: technical_api_500
+    description: Production webhook endpoint returning HTTP 500 errors
+    tags: [technical, outage]
+    variables:
+      customer_tier: enterprise
+      ticket_subject: Webhook delivery failing with 500
+      ticket_body: Since 09:15 UTC all webhook deliveries to our endpoint return HTTP 500 from your US-East workers.
+    expected: '{"category": "technical", "priority": "p1", "sentiment": "concerned", "reply_summary": "Acknowledge US-East 500 webhook errors and escalate to on-call engineering."}'
+    assertions:
+      - type: json_valid
+      - type: json_keys
+        keys: [category, priority, sentiment, reply_summary]
+      - type: token_jaccard
+        threshold: 0.55
+      - type: max_chars
+        value: 600
+
+  - id: feature_dark_mode_export
+    description: Low-priority feature request for PDF export styling
+    tags: [feature_request]
+    variables:
+      customer_tier: free
+      ticket_subject: Dark theme option for PDF exports
+      ticket_body: Would love an option to export weekly analytics reports in dark mode. No rush!
+    expected: '{"category": "feature_request", "priority": "p3", "sentiment": "positive", "reply_summary": "Thank customer for dark mode PDF export suggestion and log for product team."}'
+    assertions:
+      - type: json_valid
+      - type: json_keys
+        keys: [category, priority, sentiment, reply_summary]
+      - type: contains
+        value: feature_request
+      - type: not_contains
+        value: p1
+
+  - id: general_seat_question
+    description: Simple question about adding team seats
+    tags: [general]
+    variables:
+      customer_tier: starter
+      ticket_subject: How to invite two more teammates
+      ticket_body: Where in the dashboard do I invite two extra developers to our workspace?
+    expected: '{"category": "general", "priority": "p3", "sentiment": "neutral", "reply_summary": "Guide customer to Workspace Settings -> Members to invite two teammates."}'
+    assertions:
+      - type: json_valid
+      - type: json_keys
+        keys: [category, priority, sentiment, reply_summary]
+      - type: exact
+        value: '{"category": "general", "priority": "p3", "sentiment": "neutral", "reply_summary": "Guide customer to Workspace Settings -> Members to invite two teammates."}'
